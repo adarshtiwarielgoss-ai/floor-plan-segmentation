@@ -23,6 +23,20 @@ class TrainingTest(unittest.TestCase):
             )
             self.assertEqual(resolve_run_name(config), "train")
 
+    def test_auto_resumes_newest_numbered_run(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name in ("experiment", "experiment2", "experiment10", "other"):
+                weights = root / name / "weights"
+                weights.mkdir(parents=True)
+                (weights / "last.pt").touch()
+            config = ModelTrainerConfig(
+                root_dir=root, weight_name="model.pt", data_yaml=root / "data.yaml",
+                name="experiment", device="auto", train_options={}, final_validation=False,
+                resume="auto",
+            )
+            self.assertEqual(resolve_run_name(config), "experiment10")
+
     @patch("floor_segmentation.utils.hf_syncer.hf_hub_download")
     def test_restore_checks_legacy_huggingface_run(self, download):
         with tempfile.TemporaryDirectory() as temporary:
@@ -71,8 +85,28 @@ class TrainingTest(unittest.TestCase):
             ModelTrainer(config).train(run_name="experiment")
             self.assertEqual(train_model.train.call_args.kwargs["degrees"], 5)
             self.assertEqual(train_model.train.call_args.kwargs["device"], [0, 1])
+            self.assertEqual(train_model.train.call_args.kwargs["save_dir"], str(save_dir.resolve()))
             self.assertEqual(best_model.val.call_args.kwargs["device"], 0)
-            yolo.assert_called_with(str(save_dir / "weights" / "best.pt"))
+            self.assertEqual(Path(yolo.call_args.args[0]), save_dir / "weights" / "best.pt")
+
+    def test_resume_replaces_legacy_output_path(self):
+        from ultralytics.cfg import get_cfg, get_save_dir
+        from ultralytics.engine.trainer import BaseTrainer
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            checkpoint = root / "last.pt"
+            checkpoint.touch()
+            expected = root / "actual_run"
+            old_args = vars(get_cfg()).copy()
+            old_args.update(project=r"runs\object_dataset_yolo26", data="missing.yaml",
+                            save_dir="old/output")
+            trainer = BaseTrainer.__new__(BaseTrainer)
+            trainer.args = SimpleNamespace(resume=str(checkpoint), data="current.yaml")
+            with patch("ultralytics.engine.trainer.load_checkpoint",
+                       return_value=(SimpleNamespace(args=old_args), None)):
+                trainer.check_resume({"save_dir": str(expected)})
+            self.assertEqual(get_save_dir(trainer.args), expected.resolve())
 
 
 if __name__ == "__main__":

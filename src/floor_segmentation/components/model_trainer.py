@@ -6,6 +6,7 @@ from ultralytics.utils.files import increment_path
 
 from floor_segmentation import logger
 from floor_segmentation.entity.config_entity import ModelTrainerConfig
+from floor_segmentation.utils.run_names import matching_run_names
 
 
 def resolve_device(device, batch_size):
@@ -32,8 +33,10 @@ def resolve_run_name(config):
 
 
 def find_local_checkpoint(config):
-    """Check the configured run and the legacy 'train' directory."""
-    for name in dict.fromkeys((config.name, "train")):
+    """Check numbered runs, then the legacy 'train' directory."""
+    names = [path.name for path in config.root_dir.iterdir() if path.is_dir()] if config.root_dir.is_dir() else []
+    candidates = matching_run_names(config.name, names)
+    for name in dict.fromkeys((*candidates, "train")):
         path = config.root_dir / name / "weights" / "last.pt"
         if path.is_file():
             return path
@@ -63,16 +66,22 @@ class ModelTrainer:
         logger.info("Training device: %s, dataset: %s", device, config.data_yaml)
         model = YOLO(str(checkpoint) if resume else config.weight_name)
         options = dict(config.train_options)
+        # An absolute save_dir overrides checkpoint project paths on resume
+        # and is also passed to Ultralytics' DDP subprocess.
+        expected_save_dir = (config.root_dir / name).resolve()
         options.update(
             data=str(config.data_yaml),
             project=str(config.root_dir.resolve()),
             name=name,
+            save_dir=str(expected_save_dir),
             device=device,
         )
         if resume:
             options["resume"] = True
         results = model.train(**options)
-        save_dir = Path(model.trainer.save_dir)
+        save_dir = Path(model.trainer.save_dir).resolve()
+        if save_dir != expected_save_dir:
+            raise RuntimeError(f"Unexpected training directory {save_dir}; expected {expected_save_dir}")
         logger.info("Training completed. Results saved to %s", save_dir)
 
         if config.final_validation:

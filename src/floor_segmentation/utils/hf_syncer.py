@@ -1,6 +1,9 @@
 import os
 import logging
 import threading
+import shutil
+import tempfile
+import time
 from contextlib import redirect_stdout, redirect_stderr
 from pathlib import Path
 
@@ -9,6 +12,7 @@ from huggingface_hub import HfApi, login, hf_hub_download
 from huggingface_hub.utils import disable_progress_bars
 
 from floor_segmentation import logger
+from floor_segmentation.utils.run_names import matching_run_names
 
 
 load_dotenv()
@@ -180,8 +184,21 @@ class HuggingFaceSyncer(threading.Thread):
             self._hf_log("Restore skipped because Hugging Face is not connected.", level="warning")
             return None
 
+        # Ultralytics may have incremented the configured run name.
+        try:
+            files = self.api.list_repo_files(
+                repo_id=self.hf_repo, repo_type="model", token=self.hf_token
+            )
+            names = [
+                parts[0] for path in files
+                if len(parts := path.split("/")) == 3 and parts[1:] == ["weights", "last.pt"]
+            ]
+            candidates = matching_run_names(self.run_name, names)
+        except Exception as exc:
+            self._hf_log(f"Could not list runs: {exc!r}", level="warning")
+            candidates = []
         # Older pipeline runs used train/weights/last.pt.
-        for name in dict.fromkeys((self.run_name, "train")):
+        for name in dict.fromkeys((*candidates, self.run_name, "train")):
             filename = f"{name}/weights/last.pt"
             self._hf_log(f"Checking Hugging Face for {filename}...")
             try:
@@ -255,107 +272,103 @@ class HuggingFaceSyncer(threading.Thread):
     # SYNC TRAINING FILES
     # ============================================================
 
-    def _sync_files(self):
+    @property
+    def run_dir(self):
+        """The absolute output directory shared with the trainer."""
+        return self.save_dir / self.run_name
 
+    def _copy_stable_file(self, source, destination):
+        """Copy a completed file without uploading a checkpoint being written."""
+        try:
+            before = source.stat()
+            if before.st_size == 0 or time.time() - before.st_mtime < 2:
+                return False
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, destination)
+            after = source.stat()
+            if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+                destination.unlink(missing_ok=True)
+                return False
+            return True
+        except OSError as exc:
+            self._hf_log(f"Could not snapshot {source}: {exc}", level="warning")
+            destination.unlink(missing_ok=True)
+            return False
+
+    def _sync_files(self, final=False):
         if not self.connected:
-            return
+            return False
 
-        if not self.save_dir.exists():
-
-            self._hf_log(
-                f"Save directory does not exist: "
-                f"{self.save_dir}",
-                level="warning",
-            )
-
-            return
+        last = self.run_dir / "weights" / "last.pt"
+        # A final save can be very recent. Allow the write to finish.
+        attempts = 10 if final else 1
+        for attempt in range(attempts):
+            try:
+                ready = last.is_file() and last.stat().st_size > 0 and time.time() - last.stat().st_mtime >= 2
+            except OSError:
+                ready = False
+            if ready:
+                break
+            if attempt + 1 < attempts:
+                time.sleep(1)
+        else:
+            self._hf_log(f"No stable checkpoint yet at {last}; sync skipped.", level="warning")
+            return False
 
         try:
+            # Upload a snapshot, so training may continue writing its own files.
+            with tempfile.TemporaryDirectory(prefix="yolo-hf-") as temporary:
+                snapshot = Path(temporary)
+                if not self._copy_stable_file(last, snapshot / "weights" / "last.pt"):
+                    self._hf_log(f"Checkpoint changed during copy: {last}; sync skipped.", level="warning")
+                    return False
 
-            # Upload only useful training artifacts.
-            allowed_patterns = [
-                f"{self.run_name}/weights/last.pt",
-                f"{self.run_name}/weights/best.pt",
-                f"{self.run_name}/results.csv",
-                f"{self.run_name}/args.yaml",
-                f"{self.run_name}/results.png",
-                f"{self.run_name}/confusion_matrix.png",
-                f"{self.run_name}/confusion_matrix_normalized.png",
-                f"{self.run_name}/labels.jpg",
-                "hf_sync.log",
-            ]
+                for relative in (
+                    "weights/best.pt", "results.csv", "args.yaml", "results.png",
+                    "confusion_matrix.png", "confusion_matrix_normalized.png", "labels.jpg",
+                ):
+                    source = self.run_dir / relative
+                    if source.is_file():
+                        self._copy_stable_file(source, snapshot / relative)
 
-            # Suppress HF stdout/stderr output.
-            with open(
-                os.devnull,
-                "w"
-            ) as devnull:
+                expected_size = (snapshot / "weights" / "last.pt").stat().st_size
+                remote_path = f"{self.run_name}/weights/last.pt"
+                commit = self.api.upload_folder(
+                    folder_path=str(snapshot),
+                    path_in_repo=self.run_name,
+                    repo_id=self.hf_repo,
+                    repo_type="model",
+                    commit_message="Auto-sync training artifacts",
+                    token=self.hf_token,
+                )
+                files = self.api.get_paths_info(
+                    repo_id=self.hf_repo, paths=[remote_path],
+                    repo_type="model", revision=commit.oid, token=self.hf_token,
+                )
+                if not any(getattr(item, "size", None) == expected_size for item in files):
+                    self._hf_log(f"Remote verification failed for {remote_path}.", level="error")
+                    return False
 
-                with redirect_stdout(devnull):
-
-                    with redirect_stderr(devnull):
-
-                        self.api.upload_folder(
-                            folder_path=str(
-                                self.save_dir
-                            ),
-                            path_in_repo="",
-                            repo_id=self.hf_repo,
-                            repo_type="model",
-                            allow_patterns=allowed_patterns,
-                            commit_message=(
-                                "Auto-sync training artifacts"
-                            ),
-                            token=self.hf_token,
-                        )
-
-            self._hf_log(
-                "Training artifacts synchronized successfully."
-            )
-
-        except Exception as e:
-
-            self._hf_log(
-                f"Synchronization failed: {repr(e)}",
-                level="error",
-            )
+            message = f"Verified {last} -> {self.hf_repo}/{remote_path} ({expected_size} bytes, commit {commit.oid})"
+            self._hf_log(message)
+            logger.info("[HF] %s", message)
+            return True
+        except Exception as exc:
+            self._hf_log(f"Synchronization failed for {last}: {exc!r}", level="error")
+            logger.error("[HF] Synchronization failed for %s: %s", last, exc)
+            return False
 
     # ============================================================
     # STOP THREAD AND FINAL SYNC
     # ============================================================
 
     def stop(self):
-
-        self._hf_log(
-            "Stopping background synchronization..."
-        )
-
+        self._hf_log("Stopping background synchronization...")
         self.stop_event.set()
-
-        # Wait for background thread to finish.
         if self.is_alive():
-
-            self.join(
-                timeout=30
-            )
-
-        # ========================================================
-        # FINAL SYNC
-        # ========================================================
-
+            self.join()
         if self.connected:
-
-            try:
-
-                self._sync_files()
-
-                self._hf_log(
-                    "Final Hugging Face synchronization completed."
-                )
-
-            except Exception as e:
-
-                self._hf_log(
-                    f"Final synchronization failed: {repr(e)}",
-                    level="error",
-                )
+            if self._sync_files(final=True):
+                self._hf_log("Final Hugging Face synchronization verified.")
+            else:
+                self._hf_log("Final Hugging Face synchronization did not verify.", level="warning")
