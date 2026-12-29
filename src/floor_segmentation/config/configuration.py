@@ -1,5 +1,6 @@
 from floor_segmentation.constants import *
 import os
+from floor_segmentation.utils.dataset_paths import dataset_paths, find_dataset_dir
 from pathlib import Path
 from floor_segmentation.utils.common import (
                                               read_yaml,
@@ -34,14 +35,15 @@ class ConfigurationManager:
     
     def get_data_ingestion_config(self) -> DataIngestionConfig:
         config = self.config.data_ingestion
+        local_data_file, unzip_dir = dataset_paths(config.root_dir, config.source_URL)
 
         create_directories([config.root_dir])
 
         data_ingestion_config = DataIngestionConfig(
             root_dir=config.root_dir,
             source_URL=config.source_URL,
-            local_data_file=config.local_data_file,
-            unzip_dir=config.unzip_dir 
+            local_data_file=local_data_file,
+            unzip_dir=unzip_dir
         )
 
         return data_ingestion_config
@@ -51,12 +53,14 @@ class ConfigurationManager:
     def get_data_validation_config(self) -> DataValidationConfig:
 
         config = self.config.data_validation
+        ingestion = self.config.data_ingestion
+        _, extraction_dir = dataset_paths(ingestion.root_dir, ingestion.source_URL)
 
         create_directories([config.root_dir])
 
         data_validation_config = DataValidationConfig(
         root_dir=Path(config.root_dir),
-        unzip_data_dir=Path(config.unzip_data_dir),
+        unzip_data_dir=find_dataset_dir(extraction_dir),
         STATUS_FILE=Path(config.STATUS_FILE),
         )
 
@@ -69,6 +73,8 @@ class ConfigurationManager:
 
         config = self.config.model_trainer
         params = self.params
+        ingestion = self.config.data_ingestion
+        _, extraction_dir = dataset_paths(ingestion.root_dir, ingestion.source_URL)
 
         create_directories([config.root_dir])
 
@@ -77,13 +83,7 @@ class ConfigurationManager:
             root_dir=Path(config.root_dir),
             weight_name=config.weight_name,
 
-         data_yaml=Path(
-            os.path.join(
-                self.config.data_ingestion.unzip_dir,
-                "New_40k_room_dataset_yolo26",
-                "data.yaml"
-            )
-        ),
+         data_yaml=find_dataset_dir(extraction_dir) / "data.yaml",
 
             epochs=params.EPOCHS,
             patience=params.PATIENCE,
