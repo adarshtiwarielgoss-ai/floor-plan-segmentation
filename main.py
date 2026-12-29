@@ -15,6 +15,8 @@ from floor_segmentation.utils.hf_syncer import (
 )
 
 from floor_segmentation import logger
+from floor_segmentation.config.configuration import ConfigurationManager
+from floor_segmentation.components.model_trainer import find_local_checkpoint, resolve_run_name
 
 from floor_segmentation.utils.auto_zip_and_download import (
     auto_zip_and_download
@@ -87,7 +89,10 @@ try:
         f">>>>>> stage {STAGE_NAME} started <<<<<<"
     )
 
-    SAVE_DIR = "artifacts/model_trainer"
+    settings = ConfigurationManager()
+    trainer_config = settings.get_model_trainer_config()
+    SAVE_DIR = str(trainer_config.root_dir)
+    run_name = trainer_config.name
 
     # --------------------------------------------------------
     # 1. Create ONE Hugging Face synchronizer
@@ -95,14 +100,22 @@ try:
 
     hf_syncer = HuggingFaceSyncer(
         save_dir=SAVE_DIR,
-        interval=300,       # 1 hour 3600
+        interval=settings.params.HF_SYNC_INTERVAL,
+        run_name=run_name,
     )
 
     # --------------------------------------------------------
     # 2. Restore checkpoint BEFORE training
     # --------------------------------------------------------
 
-    checkpoint = hf_syncer.restore_checkpoint()
+    checkpoint = hf_syncer.restore_checkpoint() if trainer_config.resume != False else None
+    if checkpoint is None and trainer_config.resume != False:
+        checkpoint = find_local_checkpoint(trainer_config)
+    if checkpoint is not None:
+        run_name = checkpoint.parent.parent.name
+    else:
+        run_name = resolve_run_name(trainer_config)
+    hf_syncer.run_name = run_name
 
     if checkpoint:
 
@@ -157,7 +170,8 @@ try:
     obj = ModelTrainerTrainingPipeline()
 
     obj.main(
-        checkpoint_path=checkpoint
+        checkpoint_path=checkpoint,
+        run_name=run_name,
     )
 
     # --------------------------------------------------------

@@ -1,172 +1,92 @@
 from pathlib import Path
 
+import torch
 from ultralytics import YOLO
+from ultralytics.utils.files import increment_path
 
 from floor_segmentation import logger
 from floor_segmentation.entity.config_entity import ModelTrainerConfig
 
 
+def resolve_device(device, batch_size):
+    """Select compatible visible GPUs for auto, or CPU without CUDA."""
+    if device != "auto":
+        return device
+    count = torch.cuda.device_count() if torch.cuda.is_available() else 0
+    if count == 0:
+        return "cpu"
+    if isinstance(batch_size, int) and batch_size > 0:
+        # Distributed training requires a global batch divisible by GPU count.
+        count = next(n for n in range(min(count, batch_size), 0, -1) if batch_size % n == 0)
+    return 0 if count == 1 else list(range(count))
+
+
+def resolve_run_name(config):
+    """Choose the same output directory for training and synchronization."""
+    checkpoint = find_local_checkpoint(config) if config.resume != False else None
+    if checkpoint:
+        return checkpoint.parent.parent.name
+    if config.train_options.get("exist_ok", False):
+        return config.name
+    return increment_path(config.root_dir / config.name).name
+
+
+def find_local_checkpoint(config):
+    """Check the configured run and the legacy 'train' directory."""
+    for name in dict.fromkeys((config.name, "train")):
+        path = config.root_dir / name / "weights" / "last.pt"
+        if path.is_file():
+            return path
+    return None
+
+
 class ModelTrainer:
-
     def __init__(self, config: ModelTrainerConfig):
-
         self.config = config
 
-        self.resume_checkpoint = (
-            Path(self.config.root_dir)
-            / "train"
-            / "weights"
-            / "last.pt"
+    def train(self, checkpoint_path=None, run_name=None):
+        config = self.config
+        name = run_name or resolve_run_name(config)
+        checkpoint = Path(checkpoint_path) if checkpoint_path else (
+            find_local_checkpoint(config) if config.resume != False else None
         )
+        resume = checkpoint is not None and checkpoint.is_file()
+        if checkpoint_path and not checkpoint.is_file():
+            raise FileNotFoundError(f"Checkpoint not found: {checkpoint}")
 
-    # Added optional checkpoint_path parameter to accept Hugging Face checkpoints
-    def train(self, checkpoint_path=None):
-
-        # Override local checkpoint path if external checkpoint is provided
-        if checkpoint_path is not None:
-            ckpt_path = Path(checkpoint_path)
-        else:
-            ckpt_path = self.resume_checkpoint
-
-        # ============================================================
-        # CHECK FOR RESUME CHECKPOINT
-        # ============================================================
-
-        resume = ckpt_path.exists()
-
-        if resume:
-
-            logger.info(
-                f"Loading existing checkpoint: "
-                f"{ckpt_path}"
-            )
-
-            model = YOLO(
-                str(ckpt_path)
-            )
-
-            logger.info(
-                "Existing checkpoint loaded successfully."
-            )
-
-            logger.info(
-                "Starting YOLO training in RESUME mode..."
-            )
-
-        else:
-
-            logger.info(
-                f"Loading model: {self.config.weight_name}"
-            )
-
-            model = YOLO(
-                self.config.weight_name
-            )
-
-            logger.info(
-                "No existing checkpoint found."
-            )
-
-            logger.info(
-                "Training will start from SCRATCH."
-            )
-
-            logger.info(
-                "Starting YOLO Training..."
-            )
-
-        # ============================================================
-        # TRAINING CONFIGURATION
-        # ============================================================
-
-        training_kwargs = dict(
-
-            data=str(self.config.data_yaml),
-
-            epochs=self.config.epochs,
-            patience=self.config.patience,
-
-            imgsz=self.config.imgsz,
-            batch=self.config.batch_size,
-
-            optimizer=self.config.optimizer,
-            lr0=self.config.lr0,
-            lrf=self.config.lrf,
-            momentum=self.config.momentum,
-            weight_decay=self.config.weight_decay,
-
-            cos_lr=self.config.cos_lr,
-
-            warmup_epochs=self.config.warmup_epochs,
-            warmup_bias_lr=self.config.warmup_bias_lr,
-            warmup_momentum=self.config.warmup_momentum,
-
-            mosaic=self.config.mosaic,
-            scale=self.config.scale,
-            translate=self.config.translate,
-            fliplr=self.config.fliplr,
-            flipud=self.config.flipud,
-
-            hsv_h=self.config.hsv_h,
-            hsv_s=self.config.hsv_s,
-            hsv_v=self.config.hsv_v,
-
-            mixup=self.config.mixup,
-            copy_paste=self.config.copy_paste,
-
-            overlap_mask=self.config.overlap_mask,
-            mask_ratio=self.config.mask_ratio,
-
-            val=self.config.val,
-            plots=self.config.plots,
-
-            device=self.config.device,
-            workers=self.config.workers,
-            amp=self.config.amp,
-
-            seed=self.config.seed,
-            deterministic=self.config.deterministic,
-            verbose=self.config.verbose,
-
-            project=str(
-                Path(self.config.root_dir).resolve()
-            ),
-
-            name=self.config.name,
-
-            exist_ok=True,
+        device = resolve_device(config.device, config.train_options["batch"])
+        logger.info("PyTorch %s, CUDA available: %s", torch.__version__, torch.cuda.is_available())
+        if torch.cuda.is_available():
+            for index in range(torch.cuda.device_count()):
+                properties = torch.cuda.get_device_properties(index)
+                logger.info("GPU %s: %s, %.2f GB", index, properties.name, properties.total_memory / 1024**3)
+        logger.info("Training device: %s, dataset: %s", device, config.data_yaml)
+        model = YOLO(str(checkpoint) if resume else config.weight_name)
+        options = dict(config.train_options)
+        options.update(
+            data=str(config.data_yaml),
+            project=str(config.root_dir.resolve()),
+            name=name,
+            device=device,
         )
-
-        # ============================================================
-        # ENABLE RESUME ONLY WHEN CHECKPOINT EXISTS
-        # ============================================================
-
         if resume:
+            options["resume"] = True
+        results = model.train(**options)
+        save_dir = Path(model.trainer.save_dir)
+        logger.info("Training completed. Results saved to %s", save_dir)
 
-            training_kwargs["resume"] = str(
-                ckpt_path
+        if config.final_validation:
+            best_path = save_dir / "weights" / "best.pt"
+            if not best_path.is_file():
+                raise FileNotFoundError(f"Best checkpoint not found: {best_path}")
+            val_device = device[0] if isinstance(device, (list, tuple)) else device
+            metrics = YOLO(str(best_path)).val(
+                data=str(config.data_yaml),
+                imgsz=options["imgsz"],
+                batch=options["batch"],
+                device=val_device,
+                plots=options["plots"],
             )
-
-        # ============================================================
-        # START TRAINING
-        # ============================================================
-
-        model.train(
-            **training_kwargs
-        )
-
-        # ============================================================
-        # COMPLETION LOG
-        # ============================================================
-
-        if resume:
-
-            logger.info(
-                "Resumed Model Training Completed Successfully."
-            )
-
-        else:
-
-            logger.info(
-                "Model Training Completed Successfully."
-            )
+            logger.info("Box mAP50: %s, mAP50-95: %s", metrics.box.map50, metrics.box.map)
+            logger.info("Mask mAP50: %s, mAP50-95: %s", metrics.seg.map50, metrics.seg.map)
+        return results

@@ -10,7 +10,7 @@ class ModelTrainerTrainingPipeline:
     def __init__(self):
         pass
 
-    def main(self, checkpoint_path=None):
+    def main(self, checkpoint_path=None, run_name=None):
 
         # Load the project configuration.
         config = ConfigurationManager()
@@ -27,5 +27,6 @@ class ModelTrainerTrainingPipeline:
 
         # Start training with or without checkpoint.
         model_trainer.train(
-            checkpoint_path=checkpoint_path
+            checkpoint_path=checkpoint_path,
+            run_name=run_name,
         )

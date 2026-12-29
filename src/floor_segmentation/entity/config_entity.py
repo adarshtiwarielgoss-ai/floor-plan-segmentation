@@ -23,59 +23,14 @@ class DataValidationConfig:
 
 @dataclass(frozen=True)
 class ModelTrainerConfig:
-
     root_dir: Path
     weight_name: str
     data_yaml: Path
-
-    epochs: int
-    patience: int
-    imgsz: int
-    batch_size: int
-
-    optimizer: str
-    lr0: float
-    lrf: float
-    momentum: float
-    weight_decay: float
-
-    cos_lr: bool
-
-    warmup_epochs: int
-    warmup_bias_lr: float
-    warmup_momentum: float
-
-    mosaic: float
-    scale: float
-    translate: float
-    fliplr: float
-    flipud: float
-
-    hsv_h: float
-    hsv_s: float
-    hsv_v: float
-
-    mixup: float
-    copy_paste: float
-
-    overlap_mask: bool
-    mask_ratio: int
-
-    val: bool
-    plots: bool
-
-    device: str
-    workers: int
-    amp: bool
-
-    seed: int
-    deterministic: bool
-    verbose: bool
-
     name: str
-
-
-
+    device: str | int | list[int]
+    train_options: dict
+    final_validation: bool
+    resume: bool | str
 
 
 @dataclass(frozen=True)
@@ -87,7 +42,7 @@ class ModelEvaluationConfig:
 
     data_yaml: Path
 
-    metric_file_name: Path   
+    metric_file_name: Path
 
 
 
@@ -101,7 +56,7 @@ class ModelPusherConfig:
 
     evaluation_dir: Path
 
-    saved_models_dir: Path  
+    saved_models_dir: Path
 
 
 @dataclass(frozen=True)
@@ -115,4 +70,4 @@ class PredictionConfig:
 
     device: str
 
-    save: bool       
+    save: bool

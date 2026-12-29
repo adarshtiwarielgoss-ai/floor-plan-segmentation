@@ -70,71 +70,33 @@ class ConfigurationManager:
 
 
     def get_model_trainer_config(self) -> ModelTrainerConfig:
-
-        config = self.config.model_trainer
         params = self.params
         ingestion = self.config.data_ingestion
         _, extraction_dir = dataset_paths(ingestion.root_dir, ingestion.source_URL)
 
-        create_directories([config.root_dir])
-
-        model_trainer_config = ModelTrainerConfig(
-
-            root_dir=Path(config.root_dir),
-            weight_name=config.weight_name,
-
-         data_yaml=find_dataset_dir(extraction_dir) / "data.yaml",
-
-            epochs=params.EPOCHS,
-            patience=params.PATIENCE,
-
-            imgsz=params.IMGSZ,
-            batch_size=params.BATCH_SIZE,
-
-            optimizer=params.OPTIMIZER,
-            lr0=params.LR0,
-            lrf=params.LRF,
-            momentum=params.MOMENTUM,
-            weight_decay=params.WEIGHT_DECAY,
-
-            cos_lr=params.COS_LR,
-
-            warmup_epochs=params.WARMUP_EPOCHS,
-            warmup_bias_lr=params.WARMUP_BIAS_LR,
-            warmup_momentum=params.WARMUP_MOMENTUM,
-
-            mosaic=params.MOSAIC,
-            scale=params.SCALE,
-            translate=params.TRANSLATE,
-            fliplr=params.FLIPLR,
-            flipud=params.FLIPUD,
-
-            hsv_h=params.HSV_H,
-            hsv_s=params.HSV_S,
-            hsv_v=params.HSV_V,
-
-            mixup=params.MIXUP,
-            copy_paste=params.COPY_PASTE,
-
-            overlap_mask=params.OVERLAP_MASK,
-            mask_ratio=params.MASK_RATIO,
-
-            val=params.VAL,
-            plots=params.PLOTS,
-
+        # These settings control the pipeline itself. All remaining parameters
+        # are forwarded to Ultralytics as training arguments.
+        pipeline_keys = {
+            "MODEL_NAME", "PROJECT", "NAME", "DEVICE", "RESUME",
+            "FINAL_VALIDATION", "HF_SYNC_INTERVAL",
+        }
+        options = {
+            key.lower(): value for key, value in params.items()
+            if key not in pipeline_keys
+        }
+        options["batch"] = options.pop("batch_size")
+        root_dir = Path(params.PROJECT)
+        create_directories([root_dir])
+        return ModelTrainerConfig(
+            root_dir=root_dir,
+            weight_name=params.MODEL_NAME,
+            data_yaml=find_dataset_dir(extraction_dir) / "data.yaml",
+            name=params.NAME,
             device=params.DEVICE,
-            workers=params.WORKERS,
-            amp=params.AMP,
-
-            seed=params.SEED,
-            deterministic=params.DETERMINISTIC,
-            verbose=params.VERBOSE,
-
-            name=params.NAME
+            train_options=options,
+            final_validation=params.FINAL_VALIDATION,
+            resume=params.RESUME,
         )
-
-        return model_trainer_config
-
 
     def get_model_evaluation_config(self) -> ModelEvaluationConfig:
 

@@ -1,66 +1,73 @@
-# ==========================
-# Model Training Parameters
-# ==========================
+# Pipeline settings
+MODEL_NAME: yolo26x-seg.pt
+PROJECT: artifacts/model_trainer
+NAME: yolo26x_seg_56classes
+DEVICE: auto
+# auto checks Hugging Face and local last.pt before starting a new run.
+RESUME: auto
+FINAL_VALIDATION: true
+HF_SYNC_INTERVAL: 300
 
-EPOCHS: 1
-PATIENCE: 40
+# Training settings
+EPOCHS: 300
+IMGSZ: 1024
+BATCH_SIZE: 2
+WORKERS: 4
+PRETRAINED: true
 
-# Image
-IMGSZ: 640
-
-# Batch
-# This is the global batch size when DEVICE contains multiple GPUs. With two
-# 16 GB T4s, each process receives two images, which avoids CUDA OOM for the
-# yolo26x segmentation model at 640px.
-BATCH_SIZE: 16
-
-# Optimizer
+# Optimizer and learning rate
 OPTIMIZER: AdamW
 LR0: 0.001
 LRF: 0.01
-MOMENTUM: 0.9
+MOMENTUM: 0.937
 WEIGHT_DECAY: 0.0005
-
-# LR Scheduler
-COS_LR: True
-
-# Warmup
-WARMUP_EPOCHS: 3
-WARMUP_BIAS_LR: 0.1
+WARMUP_EPOCHS: 3.0
+WARMUP_BIAS_LR: 0.05
 WARMUP_MOMENTUM: 0.8
+COS_LR: true
 
-# Augmentation
-MOSAIC: 0.5
-SCALE: 0.8
-TRANSLATE: 0.1
+# Training control
+PATIENCE: 60
+AMP: true
+SEED: 42
+DETERMINISTIC: true
+CACHE: false
+
+# Geometric augmentation
+DEGREES: 5.0
+TRANSLATE: 0.08
+SCALE: 0.35
+SHEAR: 1.0
+PERSPECTIVE: 0.0
 FLIPLR: 0.5
-FLIPUD: 0.0
+FLIPUD: 0.5
 
-HSV_H: 0.0
-HSV_S: 0.0
-HSV_V: 0.0
+# Color augmentation
+HSV_H: 0.015
+HSV_S: 0.30
+HSV_V: 0.25
 
-MIXUP: 0.0
-COPY_PASTE: 0.0
+# Advanced augmentation
+MOSAIC: 0.7
+MIXUP: 0.05
+COPY_PASTE: 0.10
+COPY_PASTE_MODE: flip
+CUTMIX: 0.0
+CLOSE_MOSAIC: 30
 
 # Segmentation
-OVERLAP_MASK: True
+OVERLAP_MASK: true
 MASK_RATIO: 4
 
-# Validation
-VAL: True
-PLOTS: True
+# Saving, validation and logging
+EXIST_OK: false
+SAVE: true
+PLOTS: true
+VERBOSE: true
+VAL: true
 
-# Hardware
-DEVICE: 0
-WORKERS: 2
-# Mixed precision substantially reduces activation memory during training.
-AMP: True
-
-# Misc
-SEED: 42
-DETERMINISTIC: True
-VERBOSE: True
-
-# Output
-NAME: train
+# Other settings
+FRACTION: 1.0
+SINGLE_CLS: false
+RECT: false
+DROPOUT: 0.0

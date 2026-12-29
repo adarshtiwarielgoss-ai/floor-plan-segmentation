@@ -23,11 +23,13 @@ class HuggingFaceSyncer(threading.Thread):
         self,
         save_dir="artifacts/model_trainer",
         interval=3600,
+        run_name="train",
     ):
         super().__init__(daemon=True)
 
         self.save_dir = Path(save_dir).resolve()
         self.interval = interval
+        self.run_name = run_name
 
         self.stop_event = threading.Event()
 
@@ -174,91 +176,40 @@ class HuggingFaceSyncer(threading.Thread):
     # ============================================================
 
     def restore_checkpoint(self):
-
-        local_checkpoint = (
-            self.save_dir
-            / "train"
-            / "weights"
-            / "last.pt"
-        )
-
         if not self.connected:
-
-            self._hf_log(
-                "Restore skipped because Hugging Face is not connected.",
-                level="warning",
-            )
-
+            self._hf_log("Restore skipped because Hugging Face is not connected.", level="warning")
             return None
 
-        self._hf_log(
-            "Checking Hugging Face for existing "
-            "train/weights/last.pt..."
-        )
-
-        try:
-
-            # Suppress all HF download output.
-            with open(
-                os.devnull,
-                "w"
-            ) as devnull:
-
-                with redirect_stdout(devnull):
-
-                    with redirect_stderr(devnull):
-
+        # Older pipeline runs used train/weights/last.pt.
+        for name in dict.fromkeys((self.run_name, "train")):
+            filename = f"{name}/weights/last.pt"
+            self._hf_log(f"Checking Hugging Face for {filename}...")
+            try:
+                with open(os.devnull, "w") as devnull:
+                    with redirect_stdout(devnull), redirect_stderr(devnull):
                         downloaded_file = hf_hub_download(
                             repo_id=self.hf_repo,
-                            filename="train/weights/last.pt",
+                            filename=filename,
                             repo_type="model",
                             token=self.hf_token,
                         )
-
-            local_checkpoint.parent.mkdir(
-                parents=True,
-                exist_ok=True,
-            )
-
-            import shutil
-
-            # Copy checkpoint to exact YOLO location.
-            shutil.copy2(
-                downloaded_file,
-                local_checkpoint,
-            )
-
-            self._hf_log(
-                "Existing checkpoint found and "
-                f"downloaded successfully: {local_checkpoint}"
-            )
-
-            return local_checkpoint
-
-        except Exception as e:
-
-            error_text = str(e)
-
-            # No checkpoint exists.
-            if (
-                "404" in error_text
-                or "Entry Not Found" in error_text
-                or "not found" in error_text.lower()
-            ):
-
-                self._hf_log(
-                    "No existing train/weights/last.pt "
-                    "found on Hugging Face."
-                )
-
+            except Exception as exc:
+                message = str(exc).lower()
+                if "404" in message or "not found" in message:
+                    continue
+                self._hf_log(f"Checkpoint restore failed: {exc!r}", level="error")
                 return None
 
-            self._hf_log(
-                f"Checkpoint restore failed: {repr(e)}",
-                level="error",
-            )
+            import shutil
+            local_checkpoint = self.save_dir / filename
+            local_checkpoint.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(downloaded_file, local_checkpoint)
+            self.run_name = name
+            self._hf_log(f"Checkpoint restored: {local_checkpoint}")
+            return local_checkpoint
 
-            return None
+        self._hf_log("No matching checkpoint found on Hugging Face.")
+        return None
 
     # ============================================================
     # BACKGROUND THREAD
@@ -323,14 +274,14 @@ class HuggingFaceSyncer(threading.Thread):
 
             # Upload only useful training artifacts.
             allowed_patterns = [
-                "train/weights/last.pt",
-                "train/weights/best.pt",
-                "train/results.csv",
-                "train/args.yaml",
-                "train/results.png",
-                "train/confusion_matrix.png",
-                "train/confusion_matrix_normalized.png",
-                "train/labels.jpg",
+                f"{self.run_name}/weights/last.pt",
+                f"{self.run_name}/weights/best.pt",
+                f"{self.run_name}/results.csv",
+                f"{self.run_name}/args.yaml",
+                f"{self.run_name}/results.png",
+                f"{self.run_name}/confusion_matrix.png",
+                f"{self.run_name}/confusion_matrix_normalized.png",
+                f"{self.run_name}/labels.jpg",
                 "hf_sync.log",
             ]
 
