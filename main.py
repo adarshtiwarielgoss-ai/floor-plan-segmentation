@@ -95,7 +95,7 @@ try:
 
     hf_syncer = HuggingFaceSyncer(
         save_dir=SAVE_DIR,
-        interval=3600,       # 1 hour
+        interval=300,       # 1 hour 3600
     )
 
     # --------------------------------------------------------
