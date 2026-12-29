@@ -52,7 +52,7 @@ VAL: True
 PLOTS: True
 
 # Hardware
-DEVICE: 0,1
+DEVICE: 0
 WORKERS: 2
 # Mixed precision substantially reduces activation memory during training.
 AMP: True
