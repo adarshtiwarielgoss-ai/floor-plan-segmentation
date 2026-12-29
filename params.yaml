@@ -6,7 +6,7 @@ DEVICE: auto
 # auto checks Hugging Face and local last.pt before starting a new run.
 RESUME: auto
 FINAL_VALIDATION: true
-HF_SYNC_INTERVAL: 300
+HF_SYNC_INTERVAL: 1200
 
 # Training settings
 EPOCHS: 300
